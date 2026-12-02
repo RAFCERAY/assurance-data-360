@@ -8,6 +8,8 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 
+from quality import evaluate_data_quality
+
 st.set_page_config(
     page_title="Assurance Data 360",
     page_icon="🏛️",
@@ -36,7 +38,6 @@ def load_data():
     kpis         = pd.read_csv("data/kpis_mensuels.csv")
     ml           = pd.read_csv("data/ml_resultats.csv")
     profil       = pd.read_csv("data/profil_clients_enrichi.csv")
-    interactions["date"] = pd.to_datetime(interactions["date"])
     return clients, interactions, contrats, sinistres, golden, kpis, ml, profil
 
 clients, interactions, contrats, sinistres, golden, kpis, ml, profil = load_data()
@@ -44,6 +45,7 @@ clients, interactions, contrats, sinistres, golden, kpis, ml, profil = load_data
 # ── Sidebar ──────────────────────────────────────────────
 st.sidebar.markdown("### 🏛️ Assurance Data 360")
 st.sidebar.markdown("*Analytics omnicanal · 2024*")
+st.sidebar.caption("Démonstration sur données simulées")
 st.sidebar.markdown("---")
 page = st.sidebar.radio("Navigation", [
     "🏠 Vue globale",
@@ -101,7 +103,9 @@ if page == "🏠 Vue globale":
         st.plotly_chart(fig, use_container_width=True)
 
     st.markdown("**Évolution mensuelle des interactions**")
-    interactions["mois"] = interactions["date"].dt.strftime("%Y-%m")
+    interactions["mois"] = pd.to_datetime(
+        interactions["date"], format="%Y-%m-%d", errors="coerce"
+    ).dt.strftime("%Y-%m")
     evol = interactions.groupby(["mois","canal"])["interaction_id"].count().reset_index()
     evol.columns = ["mois","canal","nb"]
     fig = px.line(evol, x="mois", y="nb", color="canal",
@@ -317,30 +321,40 @@ elif page == "📈 KPIs mensuels":
 # ════════════════════════════════════════════════════════
 elif page == "🔍 Qualité données":
     st.markdown("# 🔍 Qualité des données")
-    st.markdown("---")
+    st.caption(
+        "Le score correspond à la part des lignes qui passent tous les contrôles de leur table. "
+        "Un score de 100 signifie que tous les contrôles affichés sont satisfaits sur les données simulées."
+    )
+    quality = evaluate_data_quality(clients, interactions, contrats, sinistres)
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Score Clients", "100/100", "✅")
-    col2.metric("Score Interactions", "100/100", "✅")
-    col3.metric("Score Contrats", "100/100", "✅")
-    col4.metric("Score Sinistres", "100/100", "✅")
+    for col, (name, result) in zip(st.columns(len(quality)), quality.items()):
+        col.metric(f"Score {name}", result.score_label)
+        if result.reason:
+            col.caption(result.reason)
+        else:
+            rows = f"{result.rows:,}".replace(",", "\u202f")
+            col.caption(f"{rows} lignes contrôlées · {result.anomalies} en anomalie")
 
     st.markdown("---")
     col1, col2 = st.columns(2)
 
     with col1:
         st.markdown("**Score qualité par table**")
-        scores_df = pd.DataFrame({
-            "table": ["Clients","Interactions","Contrats","Sinistres"],
-            "score": [100, 100, 100, 100]
-        })
-        fig = px.bar(scores_df, x="table", y="score",
-                     color="score", color_continuous_scale="Greens",
-                     text="score", template="plotly_white",
-                     labels={"score":"Score /100"})
-        fig.update_traces(texttemplate="%{text}/100", textposition="outside")
-        fig.update_layout(yaxis_range=[0,115], showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
+        scores = [
+            {"Table": name, "Score": result.score, "Libellé": result.score_label}
+            for name, result in quality.items() if result.score is not None
+        ]
+        if scores:
+            fig = px.bar(
+                pd.DataFrame(scores), x="Table", y="Score", text="Libellé",
+                template="plotly_white", color_discrete_sequence=["#2D6A4F"],
+                labels={"Score": "Score sur 100"},
+            )
+            fig.update_traces(textposition="outside")
+            fig.update_yaxes(range=[0, 112], tickvals=[0, 25, 50, 75, 100])
+            st.plotly_chart(fig, use_container_width=True)
+        else:
+            st.info("Aucun score n’est calculable avec les tables disponibles.")
 
     with col2:
         st.markdown("**Distribution LTV clients**")
@@ -352,6 +366,16 @@ elif page == "🔍 Qualité données":
             labels={"ltv_estimee":"LTV estimée (€)"}
         )
         st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Contrôles par table")
+    st.caption("Une ligne peut échouer à plusieurs contrôles. Le score la compte une seule fois.")
+    details = [
+        {"Table": name, "Contrôle": rule, "Lignes en anomalie": failures}
+        for name, result in quality.items()
+        for rule, failures in (result.failed_by_rule or {}).items()
+    ]
+    if details:
+        st.dataframe(pd.DataFrame(details), hide_index=True, use_container_width=True)
 
     st.markdown("**Golden Record — Aperçu**")
     cols = ["client_id","statut","age","region","nb_contrats_actifs",
